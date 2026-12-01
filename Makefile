@@ -239,7 +239,7 @@ src/uelf/crt.o: src/uelf/crt.asm
 
 src/uelf/uelf: $(wildcard src/uelf/*.c) $(wildcard src/uelf/*.h) \
                include/fpkg-control.h include/fpkg-resume.h \
-               include/fpkg-firmware-profile.h include/fpkg-firmware-policy.h \
+               include/fpkg-firmware-profile.h include/fpkg-firmware-policy.h include/playden-build.h \
                src/uelf/crt.o $(BEARSSL_LIB) $(ISAL_LIB) $(BUILD_CONFIG)
 	$(HOSTCC) -Wl,-Bsymbolic -Wl,-gc-sections -ffunction-sections -fdata-sections \
 	  $(UELF_OPT) $(UELF_ARCH) -g -Iinclude -iquote $(MODULE) -isystem $(BSD_HDRS) -isystem $(ISA_L)/include \

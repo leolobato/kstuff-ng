@@ -25,6 +25,8 @@
 #include <ps5/kernel.h>
 #include <ps5/klog.h>
 
+#include "playden-build.h"
+
 __attribute__((noreturn)) void die(int line)
 {
     char buf[64] = "problem encountered on main.c line ";
@@ -2022,8 +2024,8 @@ int core_main(void* ds, int a, int b, uintptr_t c, uintptr_t d)
                                sceKernelIsTestKit() ? "Testkit" : 
                                "Retail";
 
-    char msg[128];
-    snprintf(msg, sizeof(msg), "Welcome To Kstuff NG 1.01\nPlayStation 5 FW: %x.%02x (%s)\nBy EchoStretch, Drakmor, ArkSama and Fuuko",
+    char msg[256];
+    snprintf(msg, sizeof(msg), "Welcome To Kstuff NG " KSTUFF_PLAYDEN_VERSION "\nPlayden build, not an official release\nPlayStation 5 FW: %x.%02x (%s)\nBy EchoStretch, Drakmor, ArkSama and Fuuko",
              (unsigned int)(fwver >> 8), (unsigned int)(fwver & 0xFF), console_type);
     notify(msg);
     return 0;

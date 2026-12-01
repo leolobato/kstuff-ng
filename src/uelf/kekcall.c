@@ -10,6 +10,7 @@
 #include "log.h"
 #include "fpkg.h"
 #include "shared_area.h"
+#include "playden-build.h"
 
 extern char p_sysent[];
 
@@ -226,6 +227,11 @@ int handle_kekcall(uint64_t* regs, uint64_t* args, uint32_t nr)
         || copy_u64_to_kernel(proc + (uint64_t)p_sysent, shared_area.rawsys_sysentvec))
             return EFAULT;
         args[RAX] = 0;
+        return 0;
+    }
+    else if(nr == KSTUFF_PLAYDEN_KEKCALL) // identify the Playden build; read-only
+    {
+        args[RAX] = KSTUFF_PLAYDEN_IDENTITY;
         return 0;
     }
     else if(nr == 0xffffffff)
