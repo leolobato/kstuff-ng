@@ -1957,6 +1957,35 @@ int core_main(void* ds, int a, int b, uintptr_t c, uintptr_t d)
         die();
 
     copyin(shellcore_proc + offsets.p_sysent, &fake_sysentvec_for_shellcore, 8);
+
+    // Optional per-process sysentvec for opted-in titles (kekcall nr=8):
+    // traps syscalls in 0x00..0x1ff (skipping hot FreeBSD kevent/_umtx_op/mmap/sigreturn)
+    // so uelf can redirect out-of-libkernel raw syscalls to nosys (SIGSYS).
+    {
+        char* rawsys_ps5_sv_table = mmap(0, ps5_sv_table_size, PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_ANON, -1, 0);
+        char* fake_rawsys_sysentvec_buf = mmap(0, 0x500, PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_ANON, -1, 0);
+        if (rawsys_ps5_sv_table == MAP_FAILED || fake_rawsys_sysentvec_buf == MAP_FAILED)
+            die();
+        memcpy(rawsys_ps5_sv_table, ps5_sv_table, ps5_sv_table_size);
+        int ps5_sv_count = ps5_sv_table_size / (int)sizeof(struct sysent);
+        int rawsys_limit = ps5_sv_count < 0x200 ? ps5_sv_count : 0x200;
+        for (int s_idx = 0; s_idx < rawsys_limit; s_idx++)
+        {
+            if (s_idx == SYS_kevent || s_idx == SYS__umtx_op || s_idx == SYS_mmap || s_idx == SYS_sigreturn)
+                continue;
+            *((uint64_t*)(rawsys_ps5_sv_table + sizeof(struct sysent) * s_idx + __builtin_offsetof(struct sysent, sy_call))) = offsets.syscall_cfi_table_jmp_int3;
+        }
+        uint64_t fake_rawsys_ps5_sv_table = (uint64_t)kmalloc(ps5_sv_table_size);
+        for (int i = 0; i < ps5_sv_table_size; i += 0x1000)
+            copyin(fake_rawsys_ps5_sv_table + i, rawsys_ps5_sv_table + i,
+                   (i + 0x1000 > ps5_sv_table_size) ? (ps5_sv_table_size - i) : 0x1000);
+        copyout(fake_rawsys_sysentvec_buf, offsets.sysentvec, 0x500);
+        *((uint64_t*)(fake_rawsys_sysentvec_buf + sv_table)) = fake_rawsys_ps5_sv_table;
+        uint64_t fake_rawsys_sysentvec = (uint64_t)kmalloc(0x500);
+        copyin(fake_rawsys_sysentvec, fake_rawsys_sysentvec_buf, 0x500);
+        copyin(shared_area_kernel + __builtin_offsetof(struct shared_area_layout, rawsys_sysentvec),
+               &fake_rawsys_sysentvec, sizeof(fake_rawsys_sysentvec));
+    }
 #else
     copyin(offsets.sysentvec + 14, &(const uint16_t[1]){0xdeb7}, 2); //native sysentvec
     copyin(offsets.sysentvec_ps4 + 14, &(const uint16_t[1]){0xdeb7}, 2); //ps4 sysentvec

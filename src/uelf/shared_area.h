@@ -13,6 +13,14 @@ enum {
     SHARED_LOG_WORD_CAP = 16,
     SHARED_LOG_MSG_CAP = 488,
     SHARED_IOCTL_COM_TRACK_CAP = 128,
+    SHARED_RAWSYS_PROC_SLOTS = 8,
+};
+
+struct kstuff_rawsys_proc
+{
+    uint64_t proc;
+    uint64_t libkernel_start;
+    uint64_t libkernel_end;
 };
 
 #if KSTUFF_OBS
@@ -444,6 +452,8 @@ struct shared_area_layout
     uint64_t fpkg_plaintext_key_pairs_reserved;
     /* Kernel-only pool of shadow contexts; no UELF alias is needed. */
     uint64_t fpkg_resume_shadow_kernel;
+    uint64_t rawsys_sysentvec;
+    struct kstuff_rawsys_proc rawsys_procs[SHARED_RAWSYS_PROC_SLOTS];
 #if KSTUFF_OBS
     struct kstuff_metrics metrics;
     struct kstuff_word_log word_log;
@@ -476,8 +486,8 @@ _Static_assert(sizeof(struct kstuff_ioctl_com_table) == 3088, "unexpected ioctl 
 _Static_assert(sizeof(struct kstuff_msg_log) == 504, "unexpected message log size");
 _Static_assert(sizeof(struct kstuff_snapshot) == 6192, "unexpected snapshot size");
 #if KSTUFF_OBS
-_Static_assert(sizeof(struct shared_area_layout) == 14072, "unexpected shared_area size");
+_Static_assert(sizeof(struct shared_area_layout) == 14272, "unexpected shared_area size");
 #else
-_Static_assert(sizeof(struct shared_area_layout) == 7904, "unexpected non-OBS shared_area size");
+_Static_assert(sizeof(struct shared_area_layout) == 8104, "unexpected non-OBS shared_area size");
 #endif
 _Static_assert(sizeof(struct shared_area_layout) <= SHARED_AREA_SIZE, "shared_area must fit in configured mapping");

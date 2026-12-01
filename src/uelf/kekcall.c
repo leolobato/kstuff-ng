@@ -9,6 +9,9 @@
 #include "utils.h"
 #include "log.h"
 #include "fpkg.h"
+#include "shared_area.h"
+
+extern char p_sysent[];
 
 extern char syscall_after[];
 extern char doreti_iret[];
@@ -178,6 +181,53 @@ int handle_kekcall(uint64_t* regs, uint64_t* args, uint32_t nr)
             args[RAX] = result;
         return err;
     }
+    else if(nr == 8) // enable raw-syscall -> SIGSYS dispatch for current process
+    {
+        uint64_t proc = 0, frame = 0, caller_rip = 0, p_dynlib = 0;
+        uint64_t orig_start = 0, orig_end = 0;
+        if(!shared_area.rawsys_sysentvec)
+            return ENOSYS;
+        if(kpeek64_checked(regs[RDI] + td_proc, &proc)
+        || kpeek64_checked(regs[RDI] + td_frame, &frame)
+        || kpeek64_checked(frame + iret_rip, &caller_rip)
+        || kpeek64_checked(proc + 0x3e8, &p_dynlib)
+        || !p_dynlib
+        || kpeek64_checked(p_dynlib + 0xf0, &orig_start)
+        || kpeek64_checked(p_dynlib + 0xf8, &orig_end))
+            return EFAULT;
+        int slot = -1;
+        for(int i = 0; i < SHARED_RAWSYS_PROC_SLOTS; i++)
+        {
+            if(shared_area.rawsys_procs[i].proc == proc)
+            {
+                slot = i;
+                break;
+            }
+            if(slot < 0 && shared_area.rawsys_procs[i].proc == 0)
+                slot = i;
+        }
+        if(slot >= 0 && shared_area.rawsys_procs[slot].proc == proc && orig_start == 0 && orig_end == ~0ull)
+        {
+            args[RAX] = 0;
+            return 0;
+        }
+        if(orig_start < 0x100000ull || orig_end <= orig_start || orig_end >= 0x800000000000ull
+        || caller_rip < orig_start || caller_rip >= orig_end)
+            return EINVAL;
+        if(slot < 0)
+            slot = 0;
+        shared_area.rawsys_procs[slot].proc = proc;
+        shared_area.rawsys_procs[slot].libkernel_start = orig_start;
+        shared_area.rawsys_procs[slot].libkernel_end = orig_end;
+        const uint64_t zero = 0;
+        const uint64_t max_addr = ~0ull;
+        if(copy_u64_to_kernel(p_dynlib + 0xf0, zero)
+        || copy_u64_to_kernel(p_dynlib + 0xf8, max_addr)
+        || copy_u64_to_kernel(proc + (uint64_t)p_sysent, shared_area.rawsys_sysentvec))
+            return EFAULT;
+        args[RAX] = 0;
+        return 0;
+    }
     else if(nr == 0xffffffff)
     {
         args[RAX] = 0;
@@ -330,5 +380,12 @@ fail_remote_syscall:
                 kpoke64(tail[0]+td_retval, retval);
         }
         regs[RIP] = tail[8];
+    }
+    else if(trap == 5) // return from nosys() for raw-syscall SIGSYS delivery
+    {
+        regs[RSP] += 5 * sizeof(uint64_t);
+        if(pop_stack_checked(regs, &regs[RIP], 8))
+            return;
+        regs[RAX] = (uint64_t)(int64_t)-2; /* EJUSTRETURN: preserve tf_rax and all user regs */
     }
 }

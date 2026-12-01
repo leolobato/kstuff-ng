@@ -342,9 +342,38 @@ void handle(uint64_t* regs)
     }
     else if(intno == 3 && kpeek64(regs[RSP]) == (uint64_t)syscall_after)
     {
-        int sysno = kpeek64(kpeek64(regs[RDI]+td_frame) + iret_rax);
+        uint64_t frame = kpeek64(regs[RDI]+td_frame);
+        int sysno = kpeek64(frame + iret_rax);
         uint64_t proc = kpeek64(regs[RDI]+td_proc);
         uint64_t proc_sysent = kpeek64(proc + (uint64_t)p_sysent);
+        if(shared_area.rawsys_sysentvec && proc_sysent == shared_area.rawsys_sysentvec)
+        {
+            uint64_t user_rip = kpeek64(frame + iret_rip);
+            uint64_t lk_start = 0, lk_end = 0;
+            for(int i = 0; i < SHARED_RAWSYS_PROC_SLOTS; i++)
+            {
+                if(shared_area.rawsys_procs[i].proc == proc)
+                {
+                    lk_start = shared_area.rawsys_procs[i].libkernel_start;
+                    lk_end = shared_area.rawsys_procs[i].libkernel_end;
+                    break;
+                }
+            }
+            if(lk_start && (user_rip < lk_start || user_rip >= lk_end))
+            {
+                uint64_t nosys_frame[6] = {
+                    (uint64_t)doreti_iret,
+                    MKTRAP(TRAP_KEKCALL, 5),
+                    regs[CS], regs[EFLAGS], regs[RSP], regs[SS],
+                };
+                if(!push_stack_checked(regs, nosys_frame, sizeof(nosys_frame)))
+                {
+                    regs[RAX] = (uint64_t)&sysents[0];
+                    regs[RIP] = kpeek64(regs[RAX] + __builtin_offsetof(struct sysent, sy_call));
+                    RETURN_HANDLE();
+                }
+            }
+        }
         int is_ps4 = (proc_sysent == (uint64_t)sysentvec_ps4);
         regs[RAX] = (uint64_t)(is_ps4 ? sysents_ps4 : sysents) + sysno * sizeof(struct sysent);
         regs[RIP] = kpeek64(regs[RAX] + __builtin_offsetof(struct sysent, sy_call));
