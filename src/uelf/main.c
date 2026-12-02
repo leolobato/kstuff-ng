@@ -44,7 +44,11 @@ extern char decryptMultipleSelfBlocks_epilogue[];
 extern char mprotect_fix_start[];
 #endif
 
-void handle_syscall(uint64_t* regs, int allow_kekcall)
+static uint64_t ps5_sy_call_cache[0x200];
+static uint32_t ps5_sv_size_cache;
+
+static void handle_syscall_impl(uint64_t* regs, int allow_kekcall,
+                                const struct sud_syscall_hint* hint)
 {
     METRIC_TIME_START(start_cycles);
     const uint64_t sysent = regs[RAX];
@@ -62,8 +66,8 @@ void handle_syscall(uint64_t* regs, int allow_kekcall)
         METRIC_INC(syscall_kekcall_dispatches);
         _Static_assert(RAX == 6, "kekcall argument prefix must end at RAX");
         uint64_t args[RAX + 1];
-        uint64_t frame;
-        if(kpeek64_checked(regs[RDI] + td_frame, &frame)
+        uint64_t frame = (hint && hint->frame) ? hint->frame : 0;
+        if((!frame && kpeek64_checked(regs[RDI] + td_frame, &frame))
         || copy_from_kernel(args, frame, sizeof(args)))
             RETURN_HANDLE_SYSCALL();
         if(try_schedule_fpkg_resume_worker(regs, args, args[RAX] >> 32))
@@ -79,7 +83,8 @@ void handle_syscall(uint64_t* regs, int allow_kekcall)
             RETURN_HANDLE_SYSCALL();
         }
     }
-    if(allow_kekcall && try_dispatch_syscall_user(regs))
+    if(allow_kekcall && (!hint || hint->is_sud_sv)
+    && try_dispatch_syscall_user_hint(regs, hint))
         RETURN_HANDLE_SYSCALL();
     /* A failed execve keeps the old image and its SUD registration.  A
      * successful exec selects a fresh sysentvec; sud.c checks that pointer
@@ -164,6 +169,11 @@ void handle_syscall(uint64_t* regs, int allow_kekcall)
 #undef IS_FPKG
 #undef RETURN_HANDLE_SYSCALL
     METRIC_TIME(handle_syscall_cycles_total, handle_syscall_cycles_max, start_cycles);
+}
+
+void handle_syscall(uint64_t* regs, int allow_kekcall)
+{
+    handle_syscall_impl(regs, allow_kekcall, 0);
 }
 
 static inline int handle_generic_decrypt_trap(uint64_t* regs)
@@ -351,16 +361,68 @@ void handle(uint64_t* regs)
     }
     else if(intno == 3 && kpeek64(regs[RSP]) == (uint64_t)syscall_after)
     {
-        uint32_t sysno = (uint32_t)kpeek64(kpeek64(regs[RDI]+td_frame) + iret_rax);
-        uint64_t proc = kpeek64(regs[RDI]+td_proc);
+        uint64_t frame = kpeek64(regs[RDI] + td_frame);
+        uint64_t tf_slice[(iret_rip - iret_rax) / 8 + 1];
+        uint32_t sysno = 0;
+        uint64_t tf_rip = 0;
+        uint8_t have_tf = 0;
+        if(!copy_from_kernel(tf_slice, frame + iret_rax, sizeof(tf_slice)))
+        {
+            sysno = (uint32_t)tf_slice[0];
+            tf_rip = tf_slice[(iret_rip - iret_rax) / 8];
+            have_tf = 1;
+        }
+        else
+            sysno = (uint32_t)kpeek64(frame + iret_rax);
+
+        uint64_t proc = kpeek64(regs[RDI] + td_proc);
         uint64_t proc_sysent = kpeek64(proc + (uint64_t)p_sysent);
-        uint32_t sv_size = (uint32_t)kpeek64(proc_sysent);
+        uint64_t sud_sv = __atomic_load_n(&shared_area.sud_sysentvec, __ATOMIC_RELAXED);
+        int is_ps4 = (proc_sysent == (uint64_t)sysentvec_ps4);
+        uint8_t is_sud_sv = (sud_sv && proc_sysent == sud_sv) ? 1 : 0;
+
+        uint32_t sv_size;
+        if(!is_ps4)
+        {
+            sv_size = __atomic_load_n(&ps5_sv_size_cache, __ATOMIC_ACQUIRE);
+            if(!sv_size)
+            {
+                sv_size = (uint32_t)kpeek64(proc_sysent);
+                if(sv_size)
+                    __atomic_store_n(&ps5_sv_size_cache, sv_size, __ATOMIC_RELEASE);
+            }
+        }
+        else
+            sv_size = (uint32_t)kpeek64(proc_sysent);
+
         if(sysno >= sv_size)
             sysno = 0;
-        int is_ps4 = (proc_sysent == (uint64_t)sysentvec_ps4);
         regs[RAX] = (uint64_t)(is_ps4 ? sysents_ps4 : sysents) + sysno * sizeof(struct sysent);
-        regs[RIP] = kpeek64(regs[RAX] + __builtin_offsetof(struct sysent, sy_call));
-        handle_syscall(regs, 1);
+
+        if(!is_ps4 && sysno < 0x200)
+        {
+            uint64_t cached_call = __atomic_load_n(&ps5_sy_call_cache[sysno], __ATOMIC_ACQUIRE);
+            if(!cached_call)
+            {
+                cached_call = kpeek64(regs[RAX] + __builtin_offsetof(struct sysent, sy_call));
+                if(cached_call)
+                    __atomic_store_n(&ps5_sy_call_cache[sysno], cached_call, __ATOMIC_RELEASE);
+            }
+            regs[RIP] = cached_call;
+        }
+        else
+            regs[RIP] = kpeek64(regs[RAX] + __builtin_offsetof(struct sysent, sy_call));
+
+        struct sud_syscall_hint hint = {
+            .frame = frame,
+            .tf_rip = tf_rip,
+            .proc = proc,
+            .proc_sysent = proc_sysent,
+            .sysno = sysno,
+            .have_tf = have_tf,
+            .is_sud_sv = is_sud_sv,
+        };
+        handle_syscall_impl(regs, 1, &hint);
     }
     else if(intno == 3 || initial_from_user || initial_from_copyio) //from userspace, or from copyin/copyout
     {

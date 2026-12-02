@@ -82,6 +82,27 @@ static inline void sud_lookup_update_end(void)
 
 static inline void sud_publish_count_locked(size_t count)
 {
+    uint64_t c_start = 0;
+    uint64_t c_end = 0;
+    if(count > 0)
+    {
+        c_start = shared_area.sud_slots[0].allow_start;
+        c_end   = shared_area.sud_slots[0].allow_end;
+        for(size_t i = 1; i < count; i++)
+        {
+            if(shared_area.sud_slots[i].allow_start != c_start
+            || shared_area.sud_slots[i].allow_end != c_end)
+            {
+                c_start = 0;
+                c_end = 0;
+                break;
+            }
+        }
+    }
+    __atomic_store_n(&shared_area.sud_common_allow_start, c_start,
+                     __ATOMIC_RELAXED);
+    __atomic_store_n(&shared_area.sud_common_allow_end, c_end,
+                     __ATOMIC_RELAXED);
     __atomic_store_n(&shared_area.sud_single_td,
                      count == 1 ? shared_area.sud_slots[0].td : 0,
                      __ATOMIC_RELAXED);
@@ -273,8 +294,7 @@ int sud_set_dispatch(uint64_t td, uint64_t mode, uint64_t allow_start,
         shared_area.sud_slots[idx].selector = selector;
         shared_area.sud_slots[idx].handler = handler;
         shared_area.sud_slots[idx].active = 1;
-        if(!was_active)
-            sud_publish_count_locked(idx + 1);
+        sud_publish_count_locked(was_active ? sud_count_locked() : (idx + 1));
         sud_lookup_update_end();
 
         /* Keep the slot live while the process-wide fields are changing.
@@ -294,6 +314,7 @@ int sud_set_dispatch(uint64_t td, uint64_t mode, uint64_t allow_start,
                 {
                     sud_lookup_update_begin();
                     shared_area.sud_slots[idx] = old_slot;
+                    sud_publish_count_locked(sud_count_locked());
                     sud_lookup_update_end();
                 }
                 else
@@ -361,7 +382,8 @@ static inline int sud_reject_syscall(uint64_t* regs)
     return 1;
 }
 
-int try_dispatch_syscall_user(uint64_t* regs)
+int try_dispatch_syscall_user_hint(uint64_t* regs,
+                                   const struct sud_syscall_hint* hint)
 {
     size_t active = __atomic_load_n(&shared_area.sud_active_count,
                                     __ATOMIC_ACQUIRE);
@@ -370,45 +392,99 @@ int try_dispatch_syscall_user(uint64_t* regs)
 
     /* The syscall trap already supplies the current thread in RDI. */
     uint64_t td = regs[RDI];
-    /* With one SUD thread, other threads can bypass the shared lock.  A
-     * stable even generation makes this a conservative negative check. */
-    if(active == 1)
+    uint64_t frame = (hint && hint->frame) ? hint->frame : 0;
+    uint64_t tf_rip = (hint && hint->have_tf) ? hint->tf_rip : 0;
+    int have_rip = (hint && hint->have_tf) ? 1 : 0;
+
+    /* Lock-free fast path: when all active SUD threads share the same allow
+     * range (e.g. libkernel in Wine), syscalls from inside that range return
+     * immediately without taking sud_lock or reading proc/pid/sysent. */
     {
         uint64_t seq = __atomic_load_n(&shared_area.sud_lookup_seq,
                                        __ATOMIC_SEQ_CST);
         if(!(seq & 1))
         {
-            uint64_t only_td = __atomic_load_n(&shared_area.sud_single_td,
-                                                __ATOMIC_RELAXED);
-            size_t count = __atomic_load_n(&shared_area.sud_active_count,
-                                            __ATOMIC_RELAXED);
-            if(count == 1 && only_td != td
+            uint64_t c_start = __atomic_load_n(&shared_area.sud_common_allow_start,
+                                               __ATOMIC_RELAXED);
+            uint64_t c_end   = __atomic_load_n(&shared_area.sud_common_allow_end,
+                                               __ATOMIC_RELAXED);
+            __atomic_thread_fence(__ATOMIC_ACQUIRE);
+            if(c_start < c_end
             && seq == __atomic_load_n(&shared_area.sud_lookup_seq,
                                       __ATOMIC_SEQ_CST))
-                return 0;
+            {
+                if(!have_rip)
+                {
+                    if((frame || !kpeek64_checked(td + td_frame, &frame))
+                    && !copy_u64_from_kernel(&tf_rip, frame + iret_rip))
+                        have_rip = 1;
+                }
+                if(have_rip && tf_rip >= c_start && tf_rip < c_end)
+                    return 0;
+            }
         }
     }
 
     struct kstuff_sud_slot slot;
     int found = 0;
-    sud_lock();
-    for(size_t i = 0; i < sud_count_locked(); i++)
+    int lookup_done = 0;
+
+    /* Lock-free seqlock lookup across active slots; only falls back to
+     * sud_lock() if a concurrent registration/unregistration is in flight. */
     {
-        if(shared_area.sud_slots[i].td == td)
+        uint64_t seq = __atomic_load_n(&shared_area.sud_lookup_seq,
+                                       __ATOMIC_SEQ_CST);
+        if(!(seq & 1))
         {
-            slot = shared_area.sud_slots[i];
-            found = 1;
-            break;
+            size_t count = __atomic_load_n(&shared_area.sud_active_count,
+                                           __ATOMIC_RELAXED);
+            if(count <= SHARED_SUD_SLOTS)
+            {
+                struct kstuff_sud_slot cand;
+                int cand_found = 0;
+                for(size_t i = 0; i < count; i++)
+                {
+                    if(shared_area.sud_slots[i].td == td)
+                    {
+                        cand = shared_area.sud_slots[i];
+                        cand_found = 1;
+                        break;
+                    }
+                }
+                __atomic_thread_fence(__ATOMIC_ACQUIRE);
+                if(seq == __atomic_load_n(&shared_area.sud_lookup_seq,
+                                          __ATOMIC_SEQ_CST))
+                {
+                    if(cand_found)
+                        slot = cand;
+                    found = cand_found;
+                    lookup_done = 1;
+                }
+            }
         }
     }
-    sud_unlock();
+
+    if(!lookup_done)
+    {
+        sud_lock();
+        for(size_t i = 0; i < sud_count_locked(); i++)
+        {
+            if(shared_area.sud_slots[i].td == td)
+            {
+                slot = shared_area.sud_slots[i];
+                found = 1;
+                break;
+            }
+        }
+        sud_unlock();
+    }
 
     if(!found)
         return 0;
 
     /* Only a registered thread needs kernel process reads.  Errors in an
      * unrelated process must not turn its ordinary syscalls into EFAULT. */
-    uint64_t cur_proc = sud_resolve_proc(td);
+    uint64_t cur_proc = (hint && hint->proc) ? hint->proc : sud_resolve_proc(td);
     uint32_t cur_pid = 0;
     if(!cur_proc || !sud_resolve_pid(cur_proc, &cur_pid))
         return sud_reject_syscall(regs);
@@ -419,8 +495,8 @@ int try_dispatch_syscall_user(uint64_t* regs)
         return 0;
     }
 
-    uint64_t current_sv = 0;
-    if(kpeek64_checked(cur_proc + (uint64_t)p_sysent, &current_sv))
+    uint64_t current_sv = (hint && hint->proc_sysent) ? hint->proc_sysent : 0;
+    if(!current_sv && kpeek64_checked(cur_proc + (uint64_t)p_sysent, &current_sv))
         return sud_reject_syscall(regs);
     if(current_sv != shared_area.sud_sysentvec)
     {
@@ -429,24 +505,34 @@ int try_dispatch_syscall_user(uint64_t* regs)
         return 0;
     }
 
-    uint64_t frame = 0;
-    if(kpeek64_checked(td + td_frame, &frame))
-        return sud_reject_syscall(regs);
+    if(!have_rip)
+    {
+        if(!frame && kpeek64_checked(td + td_frame, &frame))
+            return sud_reject_syscall(regs);
 
-    uint64_t tf_rip = 0;
-    if(copy_u64_from_kernel(&tf_rip, frame + iret_rip))
-        return sud_reject_syscall(regs);
+        if(copy_u64_from_kernel(&tf_rip, frame + iret_rip))
+            return sud_reject_syscall(regs);
+    }
 
     if(tf_rip >= slot.allow_start && tf_rip < slot.allow_end)
         return 0;
 
     /* Never intercept SYS_sigreturn (417 / 0x1a1) from the kernel-mapped
      * userland sigcode trampoline (top of user VA, outside libkernel). */
-    uint64_t tf_rax = 0;
-    if(!copy_u64_from_kernel(&tf_rax, frame + iret_rax)
-    && (uint32_t)tf_rax == 417
-    && tf_rip >= 0x7e0000000ull && tf_rip < 0x800000000ull)
-        return 0;
+    if(tf_rip >= 0x7e0000000ull && tf_rip < 0x800000000ull)
+    {
+        uint32_t tf_sysno = 0;
+        if(hint && hint->have_tf)
+            tf_sysno = hint->sysno;
+        else
+        {
+            uint64_t tf_rax = 0;
+            if(!copy_u64_from_kernel(&tf_rax, frame + iret_rax))
+                tf_sysno = (uint32_t)tf_rax;
+        }
+        if(tf_sysno == 417)
+            return 0;
+    }
 
     if(slot.selector)
     {

@@ -1904,7 +1904,6 @@ int core_main(void* ds, int a, int b, uintptr_t c, uintptr_t d)
 
     copyout(ps4_sv_table, offsets.sysents_ps4, ps4_sv_table_size);
     copyout(ps5_sv_table, offsets.sysents, ps5_sv_table_size);
-    memcpy(sud_ps5_sv_table, ps5_sv_table, ps5_sv_table_size);
     
     for (int i = 0; i < num_syscalls_to_hook_for_ps4; i++)
     {
@@ -1918,8 +1917,11 @@ int core_main(void* ds, int a, int b, uintptr_t c, uintptr_t d)
         *((uint64_t*)(ps5_sv_table + sizeof(struct sysent) * syscall + __builtin_offsetof(struct sysent, sy_call))) = offsets.syscall_cfi_table_jmp_int3;
     }
 
-    // Dedicated all-hooked sysent table used only by processes that opt into SUD.
-    for (int i = 0; i < ps5_sv_count; i++)
+    // SUD starts from the normal kstuff table, preserving its hooks above 0x1ff,
+    // and hooks all syscalls < 0x200 (covering the full Windows NT syscall range).
+    enum { SUD_SYSCALL_LIMIT = 0x200 };
+    memcpy(sud_ps5_sv_table, ps5_sv_table, ps5_sv_table_size);
+    for (int i = 0; i < ps5_sv_count && i < SUD_SYSCALL_LIMIT; i++)
     {
         uint64_t *sy_call = (uint64_t*)(sud_ps5_sv_table + sizeof(struct sysent) * i + __builtin_offsetof(struct sysent, sy_call));
         if (*sy_call)

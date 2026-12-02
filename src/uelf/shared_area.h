@@ -447,10 +447,12 @@ struct shared_area_layout
     uint64_t fpkg_resume_shadow_kernel;
     uint64_t sud_lock;
     /* Active SUD slots occupy [0, sud_active_count).  The sequence protects
-     * the lock-free single-thread negative lookup. */
+     * lock-free lookups and the shared allow-range fast path. */
     uint64_t sud_active_count;
     uint64_t sud_lookup_seq;
     uint64_t sud_single_td;
+    uint64_t sud_common_allow_start;
+    uint64_t sud_common_allow_end;
     /* Dedicated all-hooked sysentvec installed per-process when opting into SUD. */
     uint64_t sud_sysentvec;
     struct kstuff_sud_slot {
@@ -495,8 +497,8 @@ _Static_assert(sizeof(struct kstuff_ioctl_com_table) == 3088, "unexpected ioctl 
 _Static_assert(sizeof(struct kstuff_msg_log) == 504, "unexpected message log size");
 _Static_assert(sizeof(struct kstuff_snapshot) == 6192, "unexpected snapshot size");
 #if KSTUFF_OBS
-_Static_assert(sizeof(struct shared_area_layout) == 21280, "unexpected shared_area size");
+_Static_assert(sizeof(struct shared_area_layout) == 21296, "unexpected shared_area size");
 #else
-_Static_assert(sizeof(struct shared_area_layout) == 15112, "unexpected non-OBS shared_area size");
+_Static_assert(sizeof(struct shared_area_layout) == 15128, "unexpected non-OBS shared_area size");
 #endif
 _Static_assert(sizeof(struct shared_area_layout) <= SHARED_AREA_SIZE, "shared_area must fit in configured mapping");
