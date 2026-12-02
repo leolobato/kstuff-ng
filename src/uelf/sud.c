@@ -178,6 +178,14 @@ int sud_query_thread(uint64_t td)
         }
     }
     sud_unlock();
+    if(active)
+    {
+        uint32_t sud_sv_size = 0;
+        uint64_t sud_sv = __atomic_load_n(&shared_area.sud_sysentvec, __ATOMIC_RELAXED);
+        if(sud_sv && !copy_u32_from_kernel(&sud_sv_size, sud_sv)
+        && sud_sv_size >= KSTUFF_SUD_NATIVE_ALIAS_BASE + KSTUFF_SUD_SYSCALL_LIMIT)
+            active |= KSTUFF_SUD_CAP_NATIVE_ALIAS;
+    }
     return active;
 }
 

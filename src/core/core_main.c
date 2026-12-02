@@ -1892,12 +1892,20 @@ int core_main(void* ds, int a, int b, uintptr_t c, uintptr_t d)
     int ps5_sv_count = (int)kread8(offsets.sysentvec);
     int ps5_sv_table_size = ps5_sv_count * sizeof(struct sysent);
         
+    enum {
+        SUD_SYSCALL_LIMIT     = 0x200,
+        SUD_NATIVE_ALIAS_BASE = 0x400,
+        SUD_EXT_SV_COUNT      = SUD_NATIVE_ALIAS_BASE + SUD_SYSCALL_LIMIT
+    };
+    int sud_sv_count = (ps5_sv_count <= SUD_NATIVE_ALIAS_BASE) ? SUD_EXT_SV_COUNT : ps5_sv_count;
+    int sud_sv_table_size = sud_sv_count * sizeof(struct sysent);
+
     // avoid writing to sysents directly, make copies and set those in the sysentvec
     // the uelf needs the og values anyway and this also saves us from needing a primitive to write to rodata
     char* ps4_sv_table = mmap(0, ps4_sv_table_size, PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_ANON, -1, 0);
     char* ps5_sv_table = mmap(0, ps5_sv_table_size, PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_ANON, -1, 0);
     char* shellcore_ps5_sv_table = mmap(0, ps5_sv_table_size, PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_ANON, -1, 0);
-    char* sud_ps5_sv_table = mmap(0, ps5_sv_table_size, PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_ANON, -1, 0);
+    char* sud_ps5_sv_table = mmap(0, sud_sv_table_size, PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_ANON, -1, 0);
     if (ps4_sv_table == MAP_FAILED || ps5_sv_table == MAP_FAILED
         || shellcore_ps5_sv_table == MAP_FAILED || sud_ps5_sv_table == MAP_FAILED)
         die();
@@ -1919,8 +1927,31 @@ int core_main(void* ds, int a, int b, uintptr_t c, uintptr_t d)
 
     // SUD starts from the normal kstuff table, preserving its hooks above 0x1ff,
     // and hooks all syscalls < 0x200 (covering the full Windows NT syscall range).
-    enum { SUD_SYSCALL_LIMIT = 0x200 };
+    // If sv_size <= 0x400, mirror the unhooked PS5 entries [0..0x1ff] at
+    // [0x400..0x5ff] so SUD-aware userland (e.g. Wine/libkernel) can invoke
+    // hot native FreeBSD syscalls with zero int3/uelf overhead and zero NT collision.
     memcpy(sud_ps5_sv_table, ps5_sv_table, ps5_sv_table_size);
+    if (sud_sv_count == SUD_EXT_SV_COUNT)
+    {
+        // Fill any gap [ps5_sv_count..0x3ff] with hooked sys_nosys (entry 0).
+        struct sysent hooked_nosys;
+        memcpy(&hooked_nosys, ps5_sv_table, sizeof(hooked_nosys));
+        hooked_nosys.sy_call = (void*)offsets.syscall_cfi_table_jmp_int3;
+        for (int i = ps5_sv_count; i < SUD_NATIVE_ALIAS_BASE; i++)
+            memcpy(sud_ps5_sv_table + sizeof(struct sysent) * i, &hooked_nosys, sizeof(hooked_nosys));
+        // Mirror normal ps5_sv_table[0..0x1ff] at [0x400..0x5ff] (unhooked except kstuff's own hooks).
+        int mirror_n = (ps5_sv_count < SUD_SYSCALL_LIMIT) ? ps5_sv_count : SUD_SYSCALL_LIMIT;
+        memcpy(sud_ps5_sv_table + sizeof(struct sysent) * SUD_NATIVE_ALIAS_BASE,
+               ps5_sv_table, sizeof(struct sysent) * mirror_n);
+        // Keep exit/thr_exit hooked in the alias range too so SUD cleanup always runs.
+        static const int sud_cleanup_aliases[] = { SYS_exit, SYS_thr_exit };
+        for (size_t i = 0; i < sizeof(sud_cleanup_aliases) / sizeof(sud_cleanup_aliases[0]); i++)
+        {
+            int s = sud_cleanup_aliases[i];
+            if (s < mirror_n)
+                *((uint64_t*)(sud_ps5_sv_table + sizeof(struct sysent) * (SUD_NATIVE_ALIAS_BASE + s) + __builtin_offsetof(struct sysent, sy_call))) = offsets.syscall_cfi_table_jmp_int3;
+        }
+    }
     for (int i = 0; i < ps5_sv_count && i < SUD_SYSCALL_LIMIT; i++)
     {
         uint64_t *sy_call = (uint64_t*)(sud_ps5_sv_table + sizeof(struct sysent) * i + __builtin_offsetof(struct sysent, sy_call));
@@ -1938,7 +1969,7 @@ int core_main(void* ds, int a, int b, uintptr_t c, uintptr_t d)
     uint64_t fake_ps4_sv_table = (uint64_t)kmalloc(ps4_sv_table_size);
     uint64_t fake_ps5_sv_table = (uint64_t)kmalloc(ps5_sv_table_size);
     uint64_t fake_shellcore_ps5_sv_table = (uint64_t)kmalloc(ps5_sv_table_size);
-    uint64_t fake_sud_ps5_sv_table = (uint64_t)kmalloc(ps5_sv_table_size);
+    uint64_t fake_sud_ps5_sv_table = (uint64_t)kmalloc(sud_sv_table_size);
     if (!fake_sud_ps5_sv_table)
         die();
 
@@ -1952,15 +1983,15 @@ int core_main(void* ds, int a, int b, uintptr_t c, uintptr_t d)
     for (int i = 0; i < ps5_sv_table_size; i += 0x1000)
         copyin(fake_shellcore_ps5_sv_table + i, shellcore_ps5_sv_table + i, (i + 0x1000 > ps5_sv_table_size) ? (ps5_sv_table_size - i) : 0x1000);
 
-    for (int i = 0; i < ps5_sv_table_size; i += 0x1000)
+    for (int i = 0; i < sud_sv_table_size; i += 0x1000)
     {
-        size_t chunk = (i + 0x1000 > ps5_sv_table_size)
-            ? (ps5_sv_table_size - i) : 0x1000;
+        size_t chunk = (i + 0x1000 > sud_sv_table_size)
+            ? (sud_sv_table_size - i) : 0x1000;
         if (copyin(fake_sud_ps5_sv_table + i, sud_ps5_sv_table + i, chunk)
             != (ssize_t)chunk)
             die();
     }
-    munmap(sud_ps5_sv_table, ps5_sv_table_size);
+    munmap(sud_ps5_sv_table, sud_sv_table_size);
 
     copyin(offsets.sysentvec_ps4 + sv_table, &fake_ps4_sv_table, 8);
     copyin(offsets.sysentvec + sv_table, &fake_ps5_sv_table, 8);
@@ -1974,6 +2005,7 @@ int core_main(void* ds, int a, int b, uintptr_t c, uintptr_t d)
         die();
     memcpy(fake_sud_sysentvec, fake_shellcore_sysentvec, 0x500);
     *((uint64_t*)(fake_shellcore_sysentvec + sv_table)) = fake_shellcore_ps5_sv_table;
+    *((uint32_t*)(fake_sud_sysentvec)) = (uint32_t)sud_sv_count;
     *((uint64_t*)(fake_sud_sysentvec + sv_table)) = fake_sud_ps5_sv_table;
 
     uint64_t fake_sysentvec_for_shellcore = (uint64_t)kmalloc(0x500);

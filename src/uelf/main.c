@@ -387,7 +387,7 @@ void handle(uint64_t* regs)
             sv_size = __atomic_load_n(&ps5_sv_size_cache, __ATOMIC_ACQUIRE);
             if(!sv_size)
             {
-                sv_size = (uint32_t)kpeek64(proc_sysent);
+                sv_size = (uint32_t)kpeek64((uint64_t)sysentvec);
                 if(sv_size)
                     __atomic_store_n(&ps5_sv_size_cache, sv_size, __ATOMIC_RELEASE);
             }
@@ -395,18 +395,26 @@ void handle(uint64_t* regs)
         else
             sv_size = (uint32_t)kpeek64(proc_sysent);
 
-        if(sysno >= sv_size)
-            sysno = 0;
-        regs[RAX] = (uint64_t)(is_ps4 ? sysents_ps4 : sysents) + sysno * sizeof(struct sysent);
-
-        if(!is_ps4 && sysno < 0x200)
+        uint32_t table_sysno = sysno;
+        if(is_sud_sv
+        && sysno >= KSTUFF_SUD_NATIVE_ALIAS_BASE
+        && sysno < KSTUFF_SUD_NATIVE_ALIAS_BASE + KSTUFF_SUD_SYSCALL_LIMIT)
         {
-            uint64_t cached_call = __atomic_load_n(&ps5_sy_call_cache[sysno], __ATOMIC_ACQUIRE);
+            table_sysno = sysno - KSTUFF_SUD_NATIVE_ALIAS_BASE;
+            is_sud_sv = 0; /* explicit native PS5 alias: never intercept */
+        }
+        if(table_sysno >= sv_size)
+            table_sysno = 0;
+        regs[RAX] = (uint64_t)(is_ps4 ? sysents_ps4 : sysents) + table_sysno * sizeof(struct sysent);
+
+        if(!is_ps4 && table_sysno < 0x200)
+        {
+            uint64_t cached_call = __atomic_load_n(&ps5_sy_call_cache[table_sysno], __ATOMIC_ACQUIRE);
             if(!cached_call)
             {
                 cached_call = kpeek64(regs[RAX] + __builtin_offsetof(struct sysent, sy_call));
                 if(cached_call)
-                    __atomic_store_n(&ps5_sy_call_cache[sysno], cached_call, __ATOMIC_RELEASE);
+                    __atomic_store_n(&ps5_sy_call_cache[table_sysno], cached_call, __ATOMIC_RELEASE);
             }
             regs[RIP] = cached_call;
         }
