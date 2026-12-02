@@ -1158,7 +1158,16 @@ static void *power_monitor_main(void *arg)
 int fpkg_manager_firmware_supported(void)
 {
     uint32_t firmware = kernel_get_fw_version() & 0xffff0000U;
-    return fpkg_patch_firmware_supported(firmware);
+    const struct fpkg_firmware_profile *profile =
+        fpkg_firmware_profile_for(firmware >> 16);
+    if(!profile || !fpkg_patch_firmware_supported(firmware))
+        return 0;
+    if(!profile->shell_site)
+    {
+        enum fpkg_target_type target;
+        return !detect_console_target(&target) && target != FPKG_TARGET_RETAIL;
+    }
+    return 1;
 }
 
 void fpkg_manager_run_power_monitor(void)
@@ -1170,7 +1179,9 @@ void fpkg_manager_run_power_monitor(void)
 int fpkg_manager_prepare_resume_gate(void)
 {
     uint32_t firmware = kernel_get_fw_version() >> 16;
-    if(!fpkg_firmware_profile_for(firmware))
+    const struct fpkg_firmware_profile *profile =
+        fpkg_firmware_profile_for(firmware);
+    if(!profile)
         return 0;
     enum fpkg_target_type target;
     if(detect_console_target(&target))
@@ -1178,6 +1189,8 @@ int fpkg_manager_prepare_resume_gate(void)
     if(target != FPKG_TARGET_RETAIL &&
        target != FPKG_TARGET_TESTKIT &&
        target != FPKG_TARGET_DEVKIT)
+        return 0;
+    if(target == FPKG_TARGET_RETAIL && !profile->shell_site)
         return 0;
     if(!fpkg_patch_target_supported(firmware << 16, target))
         return 0;

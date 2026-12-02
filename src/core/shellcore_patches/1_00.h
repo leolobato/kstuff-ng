@@ -33,9 +33,35 @@ static struct shellcore_patch shellcore_patches_100_retail[] = {
 };
 
 static struct shellcore_patch shellcore_patches_100_testkit[] = {
+    {0x35783c, "\x66\x0f\x1f\x44\x00\x00", 6}, // force getSceSysDirPath to take isDebuggerOrAppHomeLaunchedApp=1 path, by ArkSama
+    {0x73c424, "\xeb", 1}, // fix trophies not unlocking in certain games
+    {0x71fa76, "\x90\x90\x90\x90\x90", 5}, // disable game error message
+    {0x1e73bb, "\x90\xe9", 2}, // PS4 Disc Installer Patch 1
+    {0x1e7438, "\x90\xe9", 2}, // PS5 Disc Installer Patch 1
+    {0x1e753b, "\xeb", 1}, // PS4 PKG Installer Patch 1
+    {0x1e760f, "\xeb", 1}, // PS5 PKG Installer Patch 1
+    {0x1e7a7a, "\x90\xe9", 2}, // PS4 PKG Installer Patch 2
+    {0x1e7c4e, "\xeb", 1}, // PS5 PKG Installer Patch 2
+    {0x1e7ffe, "\x90\xe9", 2}, // PS4 PKG Installer Patch 3
+    {0x1e80c4, "\x90\xe9", 2}, // PS5 PKG Installer Patch 3
+    {0x423827, "\xeb", 1}, // PS4 PKG Installer Patch 4
+    {0x42393c, "\xeb", 1}, // PS5 PKG Installer Patch 4
 };
 
 static struct shellcore_patch shellcore_patches_100_devkit[] = {
+    {0x357bec, "\x66\x0f\x1f\x44\x00\x00", 6}, // force getSceSysDirPath to take isDebuggerOrAppHomeLaunchedApp=1 path, by ArkSama
+    {0x73c834, "\xeb", 1}, // fix trophies not unlocking in certain games
+    {0x71fe86, "\x90\x90\x90\x90\x90", 5}, // disable game error message
+    {0x1e792b, "\x90\xe9", 2}, // PS4 Disc Installer Patch 1
+    {0x1e79a8, "\x90\xe9", 2}, // PS5 Disc Installer Patch 1
+    {0x1e7aab, "\xeb", 1}, // PS4 PKG Installer Patch 1
+    {0x1e7b7f, "\xeb", 1}, // PS5 PKG Installer Patch 1
+    {0x1e7fea, "\x90\xe9", 2}, // PS4 PKG Installer Patch 2
+    {0x1e81be, "\xeb", 1}, // PS5 PKG Installer Patch 2
+    {0x1e856e, "\x90\xe9", 2}, // PS4 PKG Installer Patch 3
+    {0x1e8634, "\x90\xe9", 2}, // PS5 PKG Installer Patch 3
+    {0x423b47, "\xeb", 1}, // PS4 PKG Installer Patch 4
+    {0x423c5c, "\xeb", 1}, // PS5 PKG Installer Patch 4
 };
 
 #endif // SHELLCORE_PATCHES_1_00
