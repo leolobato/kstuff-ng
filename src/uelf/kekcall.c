@@ -186,6 +186,11 @@ int handle_kekcall(uint64_t* regs, uint64_t* args, uint32_t nr)
             args[RAX] = (uint64_t)sud_query_thread(regs[RDI]);
             return 0;
         }
+        if(args[RDI] == KSTUFF_SUD_MODE_CAPS)
+        {
+            args[RAX] = (uint64_t)sud_query_caps();
+            return 0;
+        }
         int err = sud_set_dispatch(regs[RDI], args[RDI], args[RSI],
                                    args[RDX], args[R8], args[R9]);
         if(!err)

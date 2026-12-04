@@ -1866,6 +1866,7 @@ int core_main(void* ds, int a, int b, uintptr_t c, uintptr_t d)
     static const int num_syscalls_to_hook_for_ps4 = sizeof(syscalls_to_hook_for_ps4) / sizeof(syscalls_to_hook_for_ps4[0]);
 
     static const int syscalls_to_hook_for_ps5[] = {
+        SYS_exit,
         SYS_execve,
         SYS_dynlib_load_prx,
         SYS_get_self_auth_info,
@@ -1873,6 +1874,7 @@ int core_main(void* ds, int a, int b, uintptr_t c, uintptr_t d)
         SYS_get_fpkg_sdk_compiled_version,
         SYS_getppid,
         SYS_mprotect,
+        SYS_thr_exit,
         SYS_mdbg_call
     };
     static const int num_syscalls_to_hook_for_ps5 = sizeof(syscalls_to_hook_for_ps5) / sizeof(syscalls_to_hook_for_ps5[0]);

@@ -18,16 +18,18 @@
  *   rsp = 16-byte aligned stack pointer below the context
  *
  * Return values (errno on failure):
- *   0       - success (or 0/1 in td_retval for KSTUFF_SUD_MODE_QUERY)
- *   EINVAL  - invalid mode, handler, allow range, or selector address
- *   EPERM   - process is not using the standard PS5 sysentvec (e.g. PS4 or ShellCore)
- *   ENOSYS  - SUD not supported on this firmware
- *   ENOMEM  - all 128 SUD thread slots are currently occupied by live threads
- *   EFAULT  - kernel memory read/write failure
+ *   0           - success (0/1 in td_retval for QUERY; bitmask for CAPS)
+ *   EINVAL      - invalid mode, handler, allow range, or selector address
+ *   EPERM       - process is not using a compatible PS5 sysentvec / SUD mode
+ *   ENOSYS      - SUD not supported on this firmware
+ *   EOPNOTSUPP  - requested SUD mode (e.g. ON_REJECT) not supported on this FW
+ *   EBUSY       - DR0 is already in use by an unrelated debugger breakpoint
+ *   ENOMEM      - all 128 SUD thread slots are currently occupied by live threads
+ *   EFAULT      - kernel memory or debug-register read/write failure
  *
- * Note: KSTUFF_SUD_MODE_OFF disables dispatch for the calling thread; the
- * process remains on the SUD sysentvec with the dynlib syscall flag set until
- * process exit.
+ * Note: KSTUFF_SUD_MODE_OFF disables dispatch for the calling thread; in
+ * legacy MODE_ON the process remains on the SUD sysentvec with the dynlib
+ * syscall flag set until process exit. In MODE_ON_REJECT, DR0 is disarmed.
  */
 
 enum {
@@ -36,7 +38,8 @@ enum {
     KSTUFF_SUD_MODE_ON              = 1,
     KSTUFF_SUD_MODE_QUERY           = 2,
     KSTUFF_SUD_MODE_ON_REJECT       = 3,
-    /* KSTUFF_SUD_MODE_QUERY return bits (bit 0 = thread active). */
+    KSTUFF_SUD_MODE_CAPS            = 4,
+    /* KSTUFF_SUD_MODE_CAPS return bits. */
     KSTUFF_SUD_CAP_ON_REJECT        = 0x4,
 };
 
