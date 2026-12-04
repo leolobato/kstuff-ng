@@ -338,6 +338,9 @@ void handle(uint64_t* regs)
         METRIC_INC(handle_from_userspace_entries);
     if(!initial_from_user)
         regs[EFLAGS] |= 0x10000; //RF
+    if(__builtin_expect(!initial_from_user && !initial_from_copyio && intno == 1, 0)
+    && try_handle_sud_debug_trap(regs))
+        RETURN_HANDLE();
     if(__builtin_expect(!initial_from_user && !initial_from_copyio, 1)
     && __builtin_expect(rip != (uint64_t)syscall_before && rip != (uint64_t)doreti_iret, 1)
     && __builtin_expect(intno != 3, 1))

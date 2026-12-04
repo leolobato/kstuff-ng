@@ -18,6 +18,9 @@ enum {
     SUD_EJUSTRETURN         = -2,
     SUD_PS5_R10_SENTINEL    = 0x515ca11ull,
     SUD_PROC_DYNLIB_OFF     = 0x3e8,
+    SUD_SLOT_ACTIVE_SYSENT    = 1,
+    SUD_SLOT_ACTIVE_ON_REJECT = 2,
+    SUD_DR7_EXEC_DR0          = 0x00000401ull,
 };
 
 /* Kernel images assign proc+0x3e8 and check this field when deciding whether
@@ -131,8 +134,10 @@ static inline void sud_clear_slot_locked(size_t i)
 
 int sud_query_thread(uint64_t td)
 {
+    int caps = __atomic_load_n(&shared_area.sud_reject_rip, __ATOMIC_RELAXED)
+        ? KSTUFF_SUD_CAP_ON_REJECT : 0;
     if(__atomic_load_n(&shared_area.sud_active_count, __ATOMIC_RELAXED) == 0)
-        return 0;
+        return caps;
 
     td = sud_resolve_td(td);
     uint64_t proc = sud_resolve_proc(td);
@@ -147,7 +152,11 @@ int sud_query_thread(uint64_t td)
     {
         if(shared_area.sud_slots[i].active && shared_area.sud_slots[i].td == td)
         {
-            if(have_pid && have_sv && current_sv == shared_area.sud_sysentvec
+            uint64_t expected_sv =
+                (shared_area.sud_slots[i].active == SUD_SLOT_ACTIVE_ON_REJECT)
+                ? (uint64_t)sysentvec
+                : shared_area.sud_sysentvec;
+            if(have_pid && have_sv && current_sv == expected_sv
             && shared_area.sud_slots[i].proc == proc
             && shared_area.sud_slots[i].pid == pid)
                 active = 1;
@@ -157,7 +166,139 @@ int sud_query_thread(uint64_t td)
         }
     }
     sud_unlock();
-    return active;
+    return active | caps;
+}
+
+static int sud_disable_current_dbregs(void)
+{
+    static const uint64_t zero_dr[6] = { 0, 0, 0, 0, 0, 0 };
+    return restore_dbgregs_state_checked(zero_dr, 0);
+}
+
+static int sud_set_dispatch_on_reject(uint64_t td, uint64_t allow_start,
+                                      uint64_t allow_len, uint64_t selector,
+                                      uint64_t handler)
+{
+    uint64_t reject_rip = __atomic_load_n(&shared_area.sud_reject_rip,
+                                          __ATOMIC_ACQUIRE);
+    if(!reject_rip)
+        return ENOSYS;
+
+    uint64_t proc = sud_resolve_proc(td);
+    uint32_t pid = 0;
+    if(!proc || !sud_resolve_pid(proc, &pid))
+        return EFAULT;
+
+    uint64_t allow_end = allow_start + allow_len;
+    int err = ENOMEM;
+    int was_active = 0;
+    struct kstuff_sud_slot old_slot = {0};
+
+    sud_lock();
+    uint64_t cur_sv = 0;
+    if(kpeek64_checked(proc + (uint64_t)p_sysent, &cur_sv))
+    {
+        err = EFAULT;
+        goto out_locked;
+    }
+    if(cur_sv != (uint64_t)sysentvec)
+    {
+        err = EPERM;
+        goto out_locked;
+    }
+
+    size_t match_idx = SHARED_SUD_SLOTS;
+    for(size_t i = 0; i < sud_count_locked(); i++)
+    {
+        if(shared_area.sud_slots[i].td == td)
+        {
+            if(shared_area.sud_slots[i].proc == proc
+            && shared_area.sud_slots[i].pid == pid)
+                match_idx = i;
+            else
+                sud_clear_slot_locked(i);
+            break;
+        }
+    }
+
+    if(match_idx == SHARED_SUD_SLOTS
+    && sud_count_locked() == SHARED_SUD_SLOTS)
+    {
+        for(size_t i = 0; i < sud_count_locked(); i++)
+        {
+            uint64_t live_proc = 0;
+            uint64_t live_sv = 0;
+            uint32_t live_pid = 0;
+            uint64_t expected_sv =
+                (shared_area.sud_slots[i].active == SUD_SLOT_ACTIVE_ON_REJECT)
+                ? (uint64_t)sysentvec
+                : shared_area.sud_sysentvec;
+            if(kpeek64_checked(shared_area.sud_slots[i].td + td_proc, &live_proc)
+            || live_proc != shared_area.sud_slots[i].proc
+            || !sud_resolve_pid(live_proc, &live_pid)
+            || live_pid != shared_area.sud_slots[i].pid
+            || kpeek64_checked(live_proc + (uint64_t)p_sysent, &live_sv)
+            || live_sv != expected_sv)
+            {
+                sud_clear_slot_locked(i);
+                break;
+            }
+        }
+    }
+
+    size_t idx = (match_idx < SHARED_SUD_SLOTS)
+        ? match_idx : sud_count_locked();
+    if(idx < SHARED_SUD_SLOTS)
+    {
+        was_active = (match_idx < SHARED_SUD_SLOTS);
+        if(was_active)
+            old_slot = shared_area.sud_slots[idx];
+        sud_lookup_update_begin();
+        shared_area.sud_slots[idx].td = td;
+        shared_area.sud_slots[idx].proc = proc;
+        shared_area.sud_slots[idx].pid = pid;
+        shared_area.sud_slots[idx].allow_start = allow_start;
+        shared_area.sud_slots[idx].allow_end = allow_end;
+        shared_area.sud_slots[idx].selector = selector;
+        shared_area.sud_slots[idx].handler = handler;
+        shared_area.sud_slots[idx].active = SUD_SLOT_ACTIVE_ON_REJECT;
+        if(!was_active)
+            sud_publish_count_locked(idx + 1);
+        sud_lookup_update_end();
+        err = 0;
+    }
+out_locked:
+    sud_unlock();
+    if(err)
+        return err;
+
+    /* Install per-thread DR0 execution breakpoint outside sud_lock() because
+     * write_dbgregs_checked() yields to kernel mode. */
+    struct dbgregs_snapshot snapshot;
+    uint64_t dr[6] = { reject_rip, 0, 0, 0, 0, SUD_DR7_EXEC_DR0 };
+    if(snapshot_current_dbgregs_checked(&snapshot)
+    || install_dbgregs_checked(dr, &snapshot))
+    {
+        sud_lock();
+        for(size_t i = 0; i < sud_count_locked(); i++)
+        {
+            if(shared_area.sud_slots[i].td == td)
+            {
+                if(was_active)
+                {
+                    sud_lookup_update_begin();
+                    shared_area.sud_slots[i] = old_slot;
+                    sud_lookup_update_end();
+                }
+                else
+                    sud_clear_slot_locked(i);
+                break;
+            }
+        }
+        sud_unlock();
+        return EFAULT;
+    }
+    return 0;
 }
 
 int sud_set_dispatch(uint64_t td, uint64_t mode, uint64_t allow_start,
@@ -169,7 +310,7 @@ int sud_set_dispatch(uint64_t td, uint64_t mode, uint64_t allow_start,
         sud_clear_thread(td);
         return 0;
     }
-    if(mode != KSTUFF_SUD_MODE_ON)
+    if(mode != KSTUFF_SUD_MODE_ON && mode != KSTUFF_SUD_MODE_ON_REJECT)
         return EINVAL;
     if(!is_valid_user_addr(handler))
         return EINVAL;
@@ -177,6 +318,10 @@ int sud_set_dispatch(uint64_t td, uint64_t mode, uint64_t allow_start,
         return EINVAL;
     if(selector && !is_valid_user_addr(selector))
         return EINVAL;
+
+    if(mode == KSTUFF_SUD_MODE_ON_REJECT)
+        return sud_set_dispatch_on_reject(td, allow_start, allow_len,
+                                          selector, handler);
 
     uint64_t allow_off = sud_dynlib_allow_offset(FWVER);
     if(!allow_off)
@@ -315,16 +460,20 @@ void sud_clear_thread(uint64_t td)
         return;
 
     td = sud_resolve_td(td);
+    int was_on_reject = 0;
     sud_lock();
     for(size_t i = 0; i < sud_count_locked(); i++)
     {
         if(shared_area.sud_slots[i].td == td)
         {
+            was_on_reject = (shared_area.sud_slots[i].active == SUD_SLOT_ACTIVE_ON_REJECT);
             sud_clear_slot_locked(i);
             break;
         }
     }
     sud_unlock();
+    if(was_on_reject)
+        (void)sud_disable_current_dbregs();
 }
 
 void sud_clear_proc(uint64_t td)
@@ -353,10 +502,67 @@ void sud_clear_proc(uint64_t td)
 
 /* A registered foreign syscall must never fall through to a native PS5
  * syscall when its selector or user stack is inaccessible. */
-static inline int sud_reject_syscall(uint64_t* regs)
+static inline int sud_reject_syscall(uint64_t* regs, int pop_retaddr)
 {
     regs[RAX] = EFAULT;
-    regs[RSP] += sizeof(uint64_t);
+    if(pop_retaddr)
+        regs[RSP] += sizeof(uint64_t);
+    regs[RIP] = (uint64_t)syscall_after;
+    return 1;
+}
+
+static int sud_deliver_to_user_trampoline(uint64_t* regs, uint64_t frame,
+                                          uint64_t tf_rip,
+                                          const struct kstuff_sud_slot* slot,
+                                          int pop_retaddr)
+{
+    struct kstuff_sud_context ctx;
+    if(copy_from_kernel(&ctx, frame, 15 * sizeof(uint64_t)))
+        return sud_reject_syscall(regs, pop_retaddr);
+    if(copy_u64_from_kernel(&ctx.rflags, frame + iret_eflags)
+    || copy_u64_from_kernel(&ctx.rsp, frame + iret_rsp))
+        return sud_reject_syscall(regs, pop_retaddr);
+    ctx.rip = tf_rip;
+
+    /* PS5 fast_syscall moves userland R10 (4th syscall arg) into tf_rcx and
+     * writes the 0x515ca11 sentinel into tf_r10; restore standard x86-64 ABI. */
+    if(ctx.r10 == SUD_PS5_R10_SENTINEL)
+        ctx.r10 = ctx.rcx;
+
+    if(!is_valid_user_addr(ctx.rsp))
+        return sud_reject_syscall(regs, pop_retaddr);
+
+    uint64_t ctx_addr = (ctx.rsp - 128 - sizeof(ctx)) & ~0xfull;
+    uint64_t entry_rsp = ctx_addr - sizeof(uint64_t);
+    if(entry_rsp < SUD_USER_VA_MIN || entry_rsp >= ctx.rsp)
+        return sud_reject_syscall(regs, pop_retaddr);
+
+    uint64_t p_pcb_flags = 0;
+    uint32_t pcb_flags_val = 0;
+    if(get_current_pcb_flags_ptr_checked(&p_pcb_flags)
+    || copy_u32_from_kernel(&pcb_flags_val, p_pcb_flags))
+        return sud_reject_syscall(regs, pop_retaddr);
+
+    if(copy_to_kernel(ctx_addr, &ctx, sizeof(ctx))
+    || copy_to_kernel(entry_rsp, &tf_rip, sizeof(tf_rip)))
+        return sud_reject_syscall(regs, pop_retaddr);
+
+    if(copy_u32_to_kernel(p_pcb_flags, pcb_flags_val | PCB_FULL_IRET))
+        return sud_reject_syscall(regs, pop_retaddr);
+    if(copy_u64_to_kernel(frame + iret_rdi, ctx_addr)
+    || copy_u64_to_kernel(frame + iret_rsp, entry_rsp)
+    || copy_u64_to_kernel(frame + iret_rip, slot->handler))
+    {
+        (void)copy_u64_to_kernel(frame + iret_rdi, ctx.rdi);
+        (void)copy_u64_to_kernel(frame + iret_rsp, ctx.rsp);
+        (void)copy_u64_to_kernel(frame + iret_rip, ctx.rip);
+        (void)copy_u32_to_kernel(p_pcb_flags, pcb_flags_val);
+        return sud_reject_syscall(regs, pop_retaddr);
+    }
+
+    regs[RAX] = (uint64_t)(int64_t)SUD_EJUSTRETURN;
+    if(pop_retaddr)
+        regs[RSP] += sizeof(uint64_t);
     regs[RIP] = (uint64_t)syscall_after;
     return 1;
 }
@@ -403,7 +609,7 @@ int try_dispatch_syscall_user(uint64_t* regs)
     }
     sud_unlock();
 
-    if(!found)
+    if(!found || slot.active != SUD_SLOT_ACTIVE_SYSENT)
         return 0;
 
     /* Only a registered thread needs kernel process reads.  Errors in an
@@ -411,7 +617,7 @@ int try_dispatch_syscall_user(uint64_t* regs)
     uint64_t cur_proc = sud_resolve_proc(td);
     uint32_t cur_pid = 0;
     if(!cur_proc || !sud_resolve_pid(cur_proc, &cur_pid))
-        return sud_reject_syscall(regs);
+        return sud_reject_syscall(regs, 1);
     if(slot.proc != cur_proc || slot.pid != cur_pid)
     {
         /* The td address was recycled after the registered thread exited. */
@@ -421,7 +627,7 @@ int try_dispatch_syscall_user(uint64_t* regs)
 
     uint64_t current_sv = 0;
     if(kpeek64_checked(cur_proc + (uint64_t)p_sysent, &current_sv))
-        return sud_reject_syscall(regs);
+        return sud_reject_syscall(regs, 1);
     if(current_sv != shared_area.sud_sysentvec)
     {
         /* A successful exec installed the new image's native sysentvec. */
@@ -431,11 +637,11 @@ int try_dispatch_syscall_user(uint64_t* regs)
 
     uint64_t frame = 0;
     if(kpeek64_checked(td + td_frame, &frame))
-        return sud_reject_syscall(regs);
+        return sud_reject_syscall(regs, 1);
 
     uint64_t tf_rip = 0;
     if(copy_u64_from_kernel(&tf_rip, frame + iret_rip))
-        return sud_reject_syscall(regs);
+        return sud_reject_syscall(regs, 1);
 
     if(tf_rip >= slot.allow_start && tf_rip < slot.allow_end)
         return 0;
@@ -452,57 +658,80 @@ int try_dispatch_syscall_user(uint64_t* regs)
     {
         uint8_t sel = 0;
         if(copy_from_kernel(&sel, slot.selector, sizeof(sel)))
-            return sud_reject_syscall(regs);
+            return sud_reject_syscall(regs, 1);
         if(sel == 0)
             return 0;
     }
 
-    struct kstuff_sud_context ctx;
-    if(copy_from_kernel(&ctx, frame, 15 * sizeof(uint64_t)))
-        return sud_reject_syscall(regs);
-    if(copy_u64_from_kernel(&ctx.rflags, frame + iret_eflags)
-    || copy_u64_from_kernel(&ctx.rsp, frame + iret_rsp))
-        return sud_reject_syscall(regs);
-    ctx.rip = tf_rip;
+    return sud_deliver_to_user_trampoline(regs, frame, tf_rip, &slot, 1);
+}
 
-    /* PS5 fast_syscall moves userland R10 (4th syscall arg) into tf_rcx and
-     * writes the 0x515ca11 sentinel into tf_r10; restore standard x86-64 ABI. */
-    if(ctx.r10 == SUD_PS5_R10_SENTINEL)
-        ctx.r10 = ctx.rcx;
+int try_handle_sud_debug_trap(uint64_t* regs)
+{
+    uint64_t reject_rip = __atomic_load_n(&shared_area.sud_reject_rip,
+                                          __ATOMIC_ACQUIRE);
+    if(!reject_rip || regs[RIP] != reject_rip)
+        return 0;
 
-    if(!is_valid_user_addr(ctx.rsp))
-        return sud_reject_syscall(regs);
+    if(__atomic_load_n(&shared_area.sud_active_count, __ATOMIC_ACQUIRE) == 0)
+        return 0;
 
-    uint64_t ctx_addr = (ctx.rsp - 128 - sizeof(ctx)) & ~0xfull;
-    uint64_t entry_rsp = ctx_addr - sizeof(uint64_t);
-    if(entry_rsp < SUD_USER_VA_MIN || entry_rsp >= ctx.rsp)
-        return sud_reject_syscall(regs);
+    uint64_t td = 0;
+    if(copy_current_thread_from_pcpu_cached(&td) || !td)
+        return 0;
 
-    uint64_t p_pcb_flags = 0;
-    uint32_t pcb_flags_val = 0;
-    if(get_current_pcb_flags_ptr_checked(&p_pcb_flags)
-    || copy_u32_from_kernel(&pcb_flags_val, p_pcb_flags))
-        return sud_reject_syscall(regs);
-
-    if(copy_to_kernel(ctx_addr, &ctx, sizeof(ctx))
-    || copy_to_kernel(entry_rsp, &tf_rip, sizeof(tf_rip)))
-        return sud_reject_syscall(regs);
-
-    if(copy_u32_to_kernel(p_pcb_flags, pcb_flags_val | PCB_FULL_IRET))
-        return sud_reject_syscall(regs);
-    if(copy_u64_to_kernel(frame + iret_rdi, ctx_addr)
-    || copy_u64_to_kernel(frame + iret_rsp, entry_rsp)
-    || copy_u64_to_kernel(frame + iret_rip, slot.handler))
+    struct kstuff_sud_slot slot;
+    int found = 0;
+    sud_lock();
+    for(size_t i = 0; i < sud_count_locked(); i++)
     {
-        (void)copy_u64_to_kernel(frame + iret_rdi, ctx.rdi);
-        (void)copy_u64_to_kernel(frame + iret_rsp, ctx.rsp);
-        (void)copy_u64_to_kernel(frame + iret_rip, ctx.rip);
-        (void)copy_u32_to_kernel(p_pcb_flags, pcb_flags_val);
-        return sud_reject_syscall(regs);
+        if(shared_area.sud_slots[i].td == td)
+        {
+            slot = shared_area.sud_slots[i];
+            found = 1;
+            break;
+        }
+    }
+    sud_unlock();
+
+    if(!found || slot.active != SUD_SLOT_ACTIVE_ON_REJECT)
+        return 0;
+
+    uint64_t cur_proc = sud_resolve_proc(td);
+    uint32_t cur_pid = 0;
+    if(!cur_proc || !sud_resolve_pid(cur_proc, &cur_pid))
+        return 0;
+    if(slot.proc != cur_proc || slot.pid != cur_pid)
+    {
+        sud_clear_thread(td);
+        return 0;
     }
 
-    regs[RAX] = (uint64_t)(int64_t)SUD_EJUSTRETURN;
-    regs[RSP] += sizeof(uint64_t);
-    regs[RIP] = (uint64_t)syscall_after;
-    return 1;
+    uint64_t current_sv = 0;
+    if(kpeek64_checked(cur_proc + (uint64_t)p_sysent, &current_sv)
+    || current_sv != (uint64_t)sysentvec)
+    {
+        sud_clear_thread(td);
+        return 0;
+    }
+
+    uint64_t frame = 0;
+    uint64_t tf_rip = 0;
+    if(kpeek64_checked(td + td_frame, &frame) || !frame
+    || copy_u64_from_kernel(&tf_rip, frame + iret_rip))
+        return sud_reject_syscall(regs, 0);
+
+    if(tf_rip >= slot.allow_start && tf_rip < slot.allow_end)
+        return 0;
+
+    if(slot.selector)
+    {
+        uint8_t sel = 0;
+        if(copy_from_kernel(&sel, slot.selector, sizeof(sel)))
+            return sud_reject_syscall(regs, 0);
+        if(sel == 0)
+            return 0;
+    }
+
+    return sud_deliver_to_user_trampoline(regs, frame, tf_rip, &slot, 0);
 }

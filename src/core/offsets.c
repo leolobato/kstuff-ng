@@ -12,6 +12,9 @@ extern uint64_t kdata_base;
 #define START_FW(fw) void set_offsets_ ## fw(void) {
 #define END_FW() }
 
+/* Default 0 for optional SUD on-reject offset on firmwares that do not define it yet. */
+enum { syscall_origin_reject = 0 };
+
 /*
  * Keep incomplete tables explicit and reject them in set_offsets().  These
  * zero deltas are unsupported sentinels, never runtime fallback addresses.

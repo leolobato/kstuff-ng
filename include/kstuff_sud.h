@@ -31,10 +31,13 @@
  */
 
 enum {
-    KSTUFF_KEKCALL_SET_SUD = 8,
-    KSTUFF_SUD_MODE_OFF    = 0,
-    KSTUFF_SUD_MODE_ON     = 1,
-    KSTUFF_SUD_MODE_QUERY  = 2,
+    KSTUFF_KEKCALL_SET_SUD          = 8,
+    KSTUFF_SUD_MODE_OFF             = 0,
+    KSTUFF_SUD_MODE_ON              = 1,
+    KSTUFF_SUD_MODE_QUERY           = 2,
+    KSTUFF_SUD_MODE_ON_REJECT       = 3,
+    /* KSTUFF_SUD_MODE_QUERY return bits (bit 0 = thread active). */
+    KSTUFF_SUD_CAP_ON_REJECT        = 0x4,
 };
 
 struct kstuff_sud_context {

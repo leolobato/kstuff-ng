@@ -34,6 +34,7 @@ DEF(sceSblServiceMailbox, -0x71B9F0)
 DEF(sceSblAuthMgrSmIsLoadable2, -0x988260)
 DEF(syscall_before, -0x8D056E)
 DEF(syscall_after, -0x8D0546)//Checked
+DEF(syscall_origin_reject, -0x8D08DA)//Checked
 DEF(malloc, -0xB74B0)//Checked
 DEF(M_something, 0x152D4B0)//Checked
 DEF(loadSelfSegment_epilogue, -0x987B5C)//Checked

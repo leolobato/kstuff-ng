@@ -453,6 +453,8 @@ struct shared_area_layout
     uint64_t sud_single_td;
     /* Dedicated all-hooked sysentvec installed per-process when opting into SUD. */
     uint64_t sud_sysentvec;
+    /* Kernel RIP of the syscall-origin rejection branch for on-reject SUD. */
+    uint64_t sud_reject_rip;
     struct kstuff_sud_slot {
         uint64_t td;
         uint64_t proc;
@@ -495,8 +497,8 @@ _Static_assert(sizeof(struct kstuff_ioctl_com_table) == 3088, "unexpected ioctl 
 _Static_assert(sizeof(struct kstuff_msg_log) == 504, "unexpected message log size");
 _Static_assert(sizeof(struct kstuff_snapshot) == 6192, "unexpected snapshot size");
 #if KSTUFF_OBS
-_Static_assert(sizeof(struct shared_area_layout) == 21280, "unexpected shared_area size");
+_Static_assert(sizeof(struct shared_area_layout) == 21288, "unexpected shared_area size");
 #else
-_Static_assert(sizeof(struct shared_area_layout) == 15112, "unexpected non-OBS shared_area size");
+_Static_assert(sizeof(struct shared_area_layout) == 15120, "unexpected non-OBS shared_area size");
 #endif
 _Static_assert(sizeof(struct shared_area_layout) <= SHARED_AREA_SIZE, "shared_area must fit in configured mapping");

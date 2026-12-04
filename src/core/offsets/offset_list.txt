@@ -97,3 +97,6 @@ OPTIONAL_KDATA_OFFSET(fpkg_pfs_cleanup_keys)
 OPTIONAL_KDATA_OFFSET(fpkg_pfs_clear_key_missing)
 OPTIONAL_KDATA_OFFSET(sceSblServiceMailbox_lr_verifyImage)
 OPTIONAL_KDATA_OFFSET(fpkg_pfs_verify_image_no_key_success)
+
+// Optional SUD on-reject syscall origin check rejection entry inside amd64_syscall.
+OPTIONAL_KDATA_OFFSET(syscall_origin_reject)

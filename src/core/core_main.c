@@ -1986,6 +1986,10 @@ int core_main(void* ds, int a, int b, uintptr_t c, uintptr_t d)
     if (copyin(sud_sv_slot, &fake_sysentvec_for_sud,
                sizeof(fake_sysentvec_for_sud)) != sizeof(fake_sysentvec_for_sud))
         die();
+    uint64_t sud_reject_slot = (uint64_t)&((struct shared_area_layout*)shared_area_kernel)->sud_reject_rip;
+    if (copyin(sud_reject_slot, &offsets.syscall_origin_reject,
+               sizeof(offsets.syscall_origin_reject)) != sizeof(offsets.syscall_origin_reject))
+        die();
     munmap(fake_sud_sysentvec, 0x500);
 
     int shellcore_pid = find_proc("SceShellCore");
