@@ -343,18 +343,20 @@ enum {
     SHARED_FAKE_KEY_SLOTS = 63,
     SHARED_FPKG_PLAINTEXT_LATCH_SLOTS = 8,
     SHARED_FPKG_SCOPE_SLOTS = 8,
+    SHARED_SUD_SLOTS = 256,
+    SHARED_SUD_HASH_BUCKETS = 512,
     SHARED_LOG_WORD_CAP = 16,
     SHARED_LOG_MSG_CAP = 488,
     SHARED_IOCTL_COM_TRACK_CAP = 128,
 };
 
 #if KSTUFF_OBS
-enum { SHARED_AREA_SIZE = 24576 };
+enum { SHARED_AREA_SIZE = 40960 };
 #else
-enum { SHARED_AREA_SIZE = 16384 };
+enum { SHARED_AREA_SIZE = 32768 };
 #endif
-_Static_assert(SHARED_AREA_SIZE <= 32768 && (SHARED_AREA_SIZE & 4095) == 0,
-               "SHARED_AREA_SIZE must be page-aligned and fit in the comparison_table slack");
+_Static_assert(SHARED_AREA_SIZE <= 65536 && (SHARED_AREA_SIZE & 4095) == 0,
+               "SHARED_AREA_SIZE must be page-aligned and fit in the 64 KiB uelf shared_area window");
 
 struct kstuff_fpkg_plaintext_latch
 {
@@ -798,6 +800,26 @@ struct shared_area_layout
     uint64_t fpkg_plaintext_key_pairs_reserved;
     /* Kernel-only pool of shadow contexts; no UELF alias is needed. */
     uint64_t fpkg_resume_shadow_kernel;
+    uint64_t sud_lock;
+    /* Active SUD slots occupy [0, sud_active_count).  The sequence protects
+     * lock-free hash lookups. */
+    uint64_t sud_active_count;
+    uint64_t sud_lookup_seq;
+    /* Dedicated all-hooked sysentvec installed per-process when opting into SUD. */
+    uint64_t sud_sysentvec;
+    struct kstuff_sud_slot {
+        uint64_t td;
+        uint64_t proc;
+        uint64_t allow_start;
+        uint64_t allow_end;
+        uint64_t selector;
+        uint64_t handler;
+        uint32_t active;
+        uint32_t pid;
+    } sud_slots[SHARED_SUD_SLOTS];
+    /* Open-addressed hash table mapping td -> (slot_idx + 1), 0 = empty.
+     * Protected by sud_lock for writers and sud_lookup_seq for lock-free readers. */
+    uint16_t sud_hash[SHARED_SUD_HASH_BUCKETS];
     struct kstuff_gp_probe gp_probe;
     struct kstuff_fself_p3 fself_p3;
     struct kstuff_aslr_notf aslr_notf;
@@ -847,8 +869,8 @@ _Static_assert(sizeof(struct kstuff_fake_key_gens) == 256, "unexpected fake_key_
 #define KSTUFF_KLOGK_SIZE 0
 #endif
 #if KSTUFF_OBS
-_Static_assert(sizeof(struct shared_area_layout) == 14072 + KSTUFF_GP_PROBE_SIZE + KSTUFF_FSELF_P3_SIZE + KSTUFF_ASLR_NOTF_SIZE + KSTUFF_FAKE_KEY_GENS_SIZE + KSTUFF_KLOGK_SIZE, "unexpected shared_area size");
+_Static_assert(sizeof(struct shared_area_layout) == 29464 + KSTUFF_GP_PROBE_SIZE + KSTUFF_FSELF_P3_SIZE + KSTUFF_ASLR_NOTF_SIZE + KSTUFF_FAKE_KEY_GENS_SIZE + KSTUFF_KLOGK_SIZE, "unexpected shared_area size");
 #else
-_Static_assert(sizeof(struct shared_area_layout) == 7904 + KSTUFF_GP_PROBE_SIZE + KSTUFF_FSELF_P3_SIZE + KSTUFF_ASLR_NOTF_SIZE + KSTUFF_FAKE_KEY_GENS_SIZE + KSTUFF_KLOGK_SIZE, "unexpected non-OBS shared_area size");
+_Static_assert(sizeof(struct shared_area_layout) == 23296 + KSTUFF_GP_PROBE_SIZE + KSTUFF_FSELF_P3_SIZE + KSTUFF_ASLR_NOTF_SIZE + KSTUFF_FAKE_KEY_GENS_SIZE + KSTUFF_KLOGK_SIZE, "unexpected non-OBS shared_area size");
 #endif
 _Static_assert(sizeof(struct shared_area_layout) <= SHARED_AREA_SIZE, "shared_area must fit in configured mapping");

@@ -188,6 +188,24 @@ int copy_to_user_va(uint64_t uva, const void* src, uint64_t sz)
     return 0;
 }
 
+int copy_from_user_checked(void* dst, uint64_t src, uint64_t sz)
+{
+    if(src >= USER_VA_LIMIT || sz > USER_VA_LIMIT - src)
+        return EFAULT;
+    return copy_from_user_va(dst, src, sz);
+}
+
+int copy_to_user_checked(uint64_t dst, const void* src, uint64_t sz)
+{
+    if(dst >= USER_VA_LIMIT || sz > USER_VA_LIMIT - dst)
+        return EFAULT;
+    /* Validate all destination pages before writing so a failing second page
+     * cannot leave a partial write behind. */
+    if(sz && user_va_writable(dst, sz))
+        return EFAULT;
+    return copy_to_user_va(dst, src, sz);
+}
+
 int copy_from_kernel(void* dst, uint64_t src, uint64_t sz)
 {
     METRIC_TIME_START(start_cycles);
