@@ -10,15 +10,17 @@ enum {
     SHARED_FAKE_KEY_SLOTS = 63,
     SHARED_FPKG_PLAINTEXT_LATCH_SLOTS = 8,
     SHARED_FPKG_SCOPE_SLOTS = 8,
+    SHARED_SUD_SLOTS = 256,
+    SHARED_SUD_HASH_BUCKETS = 512,
     SHARED_LOG_WORD_CAP = 16,
     SHARED_LOG_MSG_CAP = 488,
     SHARED_IOCTL_COM_TRACK_CAP = 128,
 };
 
 #if KSTUFF_OBS
-enum { SHARED_AREA_SIZE = 16384 };
+enum { SHARED_AREA_SIZE = 32768 };
 #else
-enum { SHARED_AREA_SIZE = 8192 };
+enum { SHARED_AREA_SIZE = 24576 };
 #endif
 
 struct kstuff_fpkg_plaintext_latch
@@ -444,6 +446,26 @@ struct shared_area_layout
     uint64_t fpkg_plaintext_key_pairs_reserved;
     /* Kernel-only pool of shadow contexts; no UELF alias is needed. */
     uint64_t fpkg_resume_shadow_kernel;
+    uint64_t sud_lock;
+    /* Active SUD slots occupy [0, sud_active_count).  The sequence protects
+     * lock-free hash lookups. */
+    uint64_t sud_active_count;
+    uint64_t sud_lookup_seq;
+    /* Dedicated all-hooked sysentvec installed per-process when opting into SUD. */
+    uint64_t sud_sysentvec;
+    struct kstuff_sud_slot {
+        uint64_t td;
+        uint64_t proc;
+        uint64_t allow_start;
+        uint64_t allow_end;
+        uint64_t selector;
+        uint64_t handler;
+        uint32_t active;
+        uint32_t pid;
+    } sud_slots[SHARED_SUD_SLOTS];
+    /* Open-addressed hash table mapping td -> (slot_idx + 1), 0 = empty.
+     * Protected by sud_lock for writers and sud_lookup_seq for lock-free readers. */
+    uint16_t sud_hash[SHARED_SUD_HASH_BUCKETS];
 #if KSTUFF_OBS
     struct kstuff_metrics metrics;
     struct kstuff_word_log word_log;
@@ -476,8 +498,8 @@ _Static_assert(sizeof(struct kstuff_ioctl_com_table) == 3088, "unexpected ioctl 
 _Static_assert(sizeof(struct kstuff_msg_log) == 504, "unexpected message log size");
 _Static_assert(sizeof(struct kstuff_snapshot) == 6192, "unexpected snapshot size");
 #if KSTUFF_OBS
-_Static_assert(sizeof(struct shared_area_layout) == 14072, "unexpected shared_area size");
+_Static_assert(sizeof(struct shared_area_layout) == 29464, "unexpected shared_area size");
 #else
-_Static_assert(sizeof(struct shared_area_layout) == 7904, "unexpected non-OBS shared_area size");
+_Static_assert(sizeof(struct shared_area_layout) == 23296, "unexpected non-OBS shared_area size");
 #endif
 _Static_assert(sizeof(struct shared_area_layout) <= SHARED_AREA_SIZE, "shared_area must fit in configured mapping");
