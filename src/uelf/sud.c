@@ -25,8 +25,9 @@ enum {
 };
 
 /* Kernel images assign proc+0x3e8 and check this field when deciding whether
- * to accept a syscall outside the usual entry point.  The field moved twice;
- * keep the supported firmware list explicit so unknown layouts fail closed. */
+ * to accept a syscall outside the usual entry point.  The field moved three
+ * times; keep the supported firmware list explicit so unknown layouts fail
+ * closed. */
 static inline uint64_t sud_dynlib_allow_offset(uint64_t fw)
 {
     switch(fw)
@@ -53,6 +54,9 @@ static inline uint64_t sud_dynlib_allow_offset(uint64_t fw)
     case 0x1300: case 0x1320: case 0x1340: case 0x1342:
     case 0x1360:
         return 0x14c;
+    case 0x1400: case 0x1410: case 0x1420: case 0x1422:
+    case 0x1423: case 0x1440: case 0x1442:
+        return 0x150;
     default:
         return 0;
     }
